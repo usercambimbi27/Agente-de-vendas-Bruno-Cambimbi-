@@ -1,0 +1,163 @@
+[
+ {
+  "id": "01-migracao",
+  "titulo": "initDb(): chamar a migracao da Etapa B (no fim da funcao)",
+  "antes": "    CREATE INDEX IF NOT EXISTS audit_log_at_idx ON audit_log(at);\n  `);\n}",
+  "depois": "    CREATE INDEX IF NOT EXISTS audit_log_at_idx ON audit_log(at);\n  `);\n  await seg.migrate(); // Etapa B (seg_): tabelas seg_bloqueio e seg_eventos\n}",
+  "nota": ""
+ },
+ {
+  "id": "02-criar-seg",
+  "titulo": "Criar o servico seg, as ferramentas e a auditoria (logo antes de \"const app = express();\")",
+  "antes": "const app = express();",
+  "depois": "// ---------------------------------------------------------------- Etapa B: seguranca do numero (prefixo seg_)\nconst seg = require('./modules/seg').create({\n  db, getSettings, setSetting, audit, groq, normalizePhone, C, scheduleFrom, confirmGate,\n  stopRe: STOP_RE,\n  notify: async (text) => { if (C.notifyNumber) await sendWhatsApp(normalizePhone(C.notifyNumber), text); },\n});\nTOOLS.push(...seg.TOOLS);\nfor (const n of ['seg_bloquear', 'seg_desbloquear', 'seg_configurar']) AUDITED_TOOLS.add(n);\n\nconst app = express();",
+  "nota": "Tem de ficar depois de TOOLS, AUDITED_TOOLS e STOP_RE existirem (ja existem nessa altura do ficheiro)."
+ },
+ {
+  "id": "03-tick",
+  "titulo": "tick(): limite efetivo (aquecimento e risco), intervalo variavel e guardas extra",
+  "antes": "    if (n >= sch.dailyLimit) return;\n    if (last && Date.now() - new Date(last).getTime() < sch.intervalMin * 60000 - 5000) return;\n",
+  "depois": "    const lim = await seg.limiteEfetivoHoje(sch.dailyLimit, s); // Etapa B: nunca passa o limite do dono\n    if (n >= lim.limite) return;\n    if (last && Date.now() - new Date(last).getTime() < (await seg.intervaloMs(sch.intervalMin, last, s)) - 5000) return;\n    if (!(await seg.guardaExtra(s))) return; // Etapa B: dias ativos e maximo por hora\n",
+  "nota": "Com seg_ativo = false estas tres linhas comportam-se exatamente como as antigas."
+ },
+ {
+  "id": "04-sendlead-guardas",
+  "titulo": "sendLead(): lista de bloqueio e variacao de texto (antes de gerar/enviar)",
+  "antes": "    const br = blockedReason(lead);\n    if (br) return { ok: false, error: br };\n    const text = lead.message || (await generateOutreach(lead));\n",
+  "depois": "    const br = blockedReason(lead);\n    if (br) return { ok: false, error: br };\n    const sb = await seg.guardaLead(lead, source); // Etapa B: lista de bloqueio\n    if (sb) return { ok: false, error: sb };\n    let text = lead.message || (await generateOutreach(lead));\n    text = await seg.prepararTexto(lead, text); // Etapa B: variacao de texto e links (so a 1.a mensagem)\n",
+  "nota": ""
+ },
+ {
+  "id": "05-sendlead-registo",
+  "titulo": "sendLead(): registar o envio (para a confirmacao de entrega)",
+  "antes": "    await sendWhatsApp(lead.phone, text, lead.image_url);",
+  "depois": "    const wr = await sendWhatsApp(lead.phone, text, lead.image_url);\n    await seg.registarEnvio(lead.id, wr); // Etapa B",
+  "nota": ""
+ },
+ {
+  "id": "06-sendlead-falha",
+  "titulo": "sendLead(): registar a falha da WAHA (antes de marcar o lead como failed)",
+  "antes": "    await db(\"UPDATE leads SET status='failed', error=$2 WHERE id=$1\", [lead.id, e.message.slice(0, 300)]);",
+  "depois": "    await seg.registarFalha(lead.id, e); // Etapa B: so conta erros da WAHA/rede, nao da IA\n    await db(\"UPDATE leads SET status='failed', error=$2 WHERE id=$1\", [lead.id, e.message.slice(0, 300)]);",
+  "nota": ""
+ },
+ {
+  "id": "07-sendmanual-bloqueio",
+  "titulo": "sendManual(): lista de bloqueio (tambem para numeros sem lead)",
+  "antes": "    if (lead.id) { // o estado pode ter mudado desde o pedido",
+  "depois": "    const sb = await seg.bloqueioPara({ phone: t.phone, business: lead.business }); // Etapa B\n    if (sb) return { lead_id: lead.id, ok: false, error: sb };\n    if (lead.id) { // o estado pode ter mudado desde o pedido",
+  "nota": ""
+ },
+ {
+  "id": "08-sendmanual-registo",
+  "titulo": "sendManual(): registar o envio",
+  "antes": "    await sendWhatsApp(t.phone, body);",
+  "depois": "    const wr = await sendWhatsApp(t.phone, body);\n    await seg.registarEnvio(lead.id, wr); // Etapa B",
+  "nota": ""
+ },
+ {
+  "id": "09-sendmanual-falha",
+  "titulo": "sendManual(): registar a falha da WAHA",
+  "antes": "    return { lead_id: lead.id, ok: false, error: String(e.message).slice(0, 200) };",
+  "depois": "    await seg.registarFalha(lead.id, e); // Etapa B\n    return { lead_id: lead.id, ok: false, error: String(e.message).slice(0, 200) };",
+  "nota": ""
+ },
+ {
+  "id": "10-inbound",
+  "titulo": "handleInbound(): numero bloqueado nao recebe nada; palavras de saida configuraveis",
+  "antes": "  if (BLOCKED_STATUS.includes(lead.status)) return;\n\n  if (STOP_RE.test(text)) {",
+  "depois": "  if (BLOCKED_STATUS.includes(lead.status)) return;\n  if (await seg.bloqueioPara(lead)) return; // Etapa B: lista de bloqueio\n\n  if (STOP_RE.test(text) || (await seg.palavraSaida(text))) { // Etapa B: palavras de saida do dono",
+  "nota": ""
+ },
+ {
+  "id": "11-respond",
+  "titulo": "respond(): uma resposta ja agendada tambem nao sai para um numero entretanto bloqueado",
+  "antes": "  if (!lead || BLOCKED_STATUS.includes(lead.status)) return;\n  const s = await getSettings();",
+  "depois": "  if (!lead || BLOCKED_STATUS.includes(lead.status)) return;\n  if (await seg.bloqueioPara(lead)) return; // Etapa B\n  const s = await getSettings();",
+  "nota": ""
+ },
+ {
+  "id": "12-webhook-ack",
+  "titulo": "Webhook da WAHA: ler a confirmacao de entrega (evento message.ack)",
+  "antes": "    const ev = req.body || {};\n    if (ev.event !== 'message') return;",
+  "depois": "    const ev = req.body || {};\n    if (ev.event === 'message.ack') { await seg.registarAck(ev.payload || {}); return; } // Etapa B\n    if (ev.event !== 'message') return;",
+  "nota": "So chega alguma coisa se a WAHA estiver configurada para enviar o evento message.ack (ver variaveis/ambiente)."
+ },
+ {
+  "id": "13-importacao-a",
+  "titulo": "POST /api/leads: preparar a lista de bloqueio",
+  "antes": "  let added = 0, skipped = 0, invalid = 0;\n",
+  "depois": "  let added = 0, skipped = 0, invalid = 0, bloqueados = 0;\n  const segBl = await seg.listarBloqueios(); // Etapa B\n",
+  "nota": ""
+ },
+ {
+  "id": "14-importacao-b",
+  "titulo": "POST /api/leads: ignorar bloqueados",
+  "antes": "    if (!phone) { invalid++; continue; }\n",
+  "depois": "    if (!phone) { invalid++; continue; }\n    if (await seg.bloqueioPara({ phone, business: l.business || l.ramo }, segBl)) { bloqueados++; continue; } // Etapa B\n",
+  "nota": ""
+ },
+ {
+  "id": "15-importacao-c",
+  "titulo": "POST /api/leads: resposta e auditoria com o numero de bloqueados",
+  "antes": "  if (added || skipped || invalid) await audit('app', 'import_leads', { recebidos: list.length }, { added, skipped, invalid });\n  res.json({ added, skipped, invalid });",
+  "depois": "  if (added || skipped || invalid || bloqueados) await audit('app', 'import_leads', { recebidos: list.length }, { added, skipped, invalid, bloqueados });\n  res.json({ added, skipped, invalid, bloqueados });",
+  "nota": "O campo novo 'bloqueados' e acrescentado; os antigos mantem-se."
+ },
+ {
+  "id": "16-tools",
+  "titulo": "toolImpl(): despachar as ferramentas seg_",
+  "antes": "    default:\n      return { error: 'ferramenta desconhecida' };",
+  "depois": "    case 'seg_estado':\n    case 'seg_bloquear':\n    case 'seg_desbloquear':\n    case 'seg_configurar':\n      return seg.toolImpl(name, a, ctx); // Etapa B\n    default:\n      return { error: 'ferramenta desconhecida' };",
+  "nota": ""
+ },
+ {
+  "id": "17-retomar-fila",
+  "titulo": "Ferramenta resume_queue: pedir confirmacao se a fila foi pausada pelo monitor de risco",
+  "antes": "    case 'resume_queue':\n      await setSetting('queue_paused', false);\n      return { ok: true, queue_paused: false };",
+  "depois": "    case 'resume_queue': {\n      const gr = await seg.guardaRetoma('resume_queue', a, ctx); // Etapa B: a pausa do monitor so o dono levanta\n      if (gr) return gr;\n      await setSetting('queue_paused', false);\n      return { ok: true, queue_paused: false };\n    }",
+  "nota": "O botao Retomar da app (POST /api/control/resume) nao muda: e o dono a carregar."
+ },
+ {
+  "id": "18-retomar-tudo",
+  "titulo": "Ferramenta resume_everything: o mesmo cuidado",
+  "antes": "    case 'resume_everything':\n      return resumeEverything();",
+  "depois": "    case 'resume_everything': {\n      const gr = await seg.guardaRetoma('resume_everything', a, ctx); // Etapa B\n      if (gr) return gr;\n      return resumeEverything();\n    }",
+  "nota": ""
+ },
+ {
+  "id": "19-prompt-agente",
+  "titulo": "Texto do agente: dar a conhecer as ferramentas novas",
+  "antes": "get_audit (o que fizeste).",
+  "depois": "get_audit (o que fizeste). Seguranca do numero: seg_estado, seg_bloquear, seg_desbloquear e seg_configurar (so quando o dono pedir; nunca retomes uma fila pausada pelo monitor de risco sem o dono confirmar).",
+  "nota": ""
+ },
+ {
+  "id": "20-voz",
+  "titulo": "Regex dos comandos de voz: reconhecer pedidos da Etapa B (vao para o modelo 120b)",
+  "antes": "|prospec|confirm|",
+  "depois": "|prospec|bloque|risco|aquec|sa[uú]de|confirm|",
+  "nota": ""
+ },
+ {
+  "id": "21-cron",
+  "titulo": "start(): monitor de risco de 10 em 10 minutos",
+  "antes": "  cron.schedule('* * * * *', tick);",
+  "depois": "  cron.schedule('* * * * *', tick);\n  cron.schedule('*/10 * * * *', () => seg.executarMonitor().catch((e) => console.error('seg monitor', e.message))); // Etapa B",
+  "nota": ""
+ },
+ {
+  "id": "22-rotas",
+  "titulo": "Rotas /api/seg/* (depois de todas as rotas existentes, antes do arranque; ficam atras do x-app-token)",
+  "antes": "// ---------------------------------------------------------------- arranque",
+  "depois": "seg.registarRotas(app, wrap); // Etapa B: /api/seg/estado, /config, /bloqueios, /verificar, /monitor/executar\n\n// ---------------------------------------------------------------- arranque",
+  "nota": ""
+ },
+ {
+  "id": "23-exports",
+  "titulo": "module.exports: expor seg (usado nos testes)",
+  "antes": "module.exports = { app, initDb, tick, pool, C, start, agentChat };",
+  "depois": "module.exports = { app, initDb, tick, pool, C, start, agentChat, seg };",
+  "nota": ""
+ }
+]
