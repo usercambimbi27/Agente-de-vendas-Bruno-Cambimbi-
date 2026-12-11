@@ -338,6 +338,24 @@ function pickSlot(est, bg) {
 }
 
 // Encolhe o pedido ate caber no orcamento: primeiro os resultados de ferramentas mais longos, depois o historico antigo
+// Parametros opcionais aceitam tambem null (o modelo envia null em vez de omitir e a Groq rejeita com 400).
+function tolerantTools(tools) {
+  return tools.map((t) => {
+    const p = t && t.function && t.function.parameters;
+    if (!p || !p.properties) return t;
+    const req = new Set(p.required || []);
+    const props = {};
+    for (const [k, v] of Object.entries(p.properties)) {
+      props[k] = !req.has(k) && v && typeof v.type === 'string' ? { ...v, type: [v.type, 'null'] } : v;
+    }
+    return { ...t, function: { ...t.function, parameters: { ...p, properties: props } } };
+  });
+}
+// Tira os null dos argumentos antes de executar a ferramenta (assim os valores por defeito funcionam).
+function semNulos(o) {
+  return Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => v !== null));
+}
+
 function fitToBudget(body, prio) {
   const cap = Math.floor(LLM.tpm * (prio === 'bg' ? LLM.bgShare : 1) * 0.95);
   const b = { ...body, messages: body.messages.map((m) => ({ ...m })) };
@@ -461,7 +479,7 @@ async function groq(messages, opts = {}) {
   };
   if (opts.json) body.response_format = { type: 'json_object' };
   if (opts.tools) {
-    body.tools = opts.tools;
+    body.tools = tolerantTools(opts.tools); // a Groq valida os argumentos: o modelo manda null nos opcionais
     body.tool_choice = 'auto';
   }
   const fitted = fitToBudget(body, isTask ? 'owner' : prio);
@@ -1890,7 +1908,7 @@ Português de Angola. Texto simples, sem markdown (sem asteriscos nem #), frases
     for (const tc of m.tool_calls) {
       let result;
       try {
-        result = await runTool(tc.function.name, JSON.parse(tc.function.arguments || '{}'), ctx);
+        result = await runTool(tc.function.name, semNulos(JSON.parse(tc.function.arguments || '{}')), ctx);
       } catch (e) {
         result = { error: e.message };
       }
