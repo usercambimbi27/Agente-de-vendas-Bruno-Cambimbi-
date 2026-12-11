@@ -5,7 +5,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/e2e.test.js"
+    "test": "node --test test/*.test.js",
+    "test:seg": "node --test test/seg.unit.test.js test/seg.servico.test.js test/seg.e2e.test.js",
+    "test:fch": "node --test test/fch_logica.test.js test/fch.e2e.test.js",
+    "test:gerir": "node --test test/gerir-puro.test.js test/gerir.test.js",
+    "test:esc": "node --test test/esc.unit.test.js test/esc.merge.test.js test/esc.e2e.test.js test/esc2.unit.test.js test/esc2.merge.test.js test/esc2.e2e.test.js"
   },
   "engines": {
     "node": ">=20"
@@ -13,6 +17,8 @@
   "dependencies": {
     "express": "^4.19.2",
     "node-cron": "^3.0.3",
-    "pg": "^8.12.0"
+    "pg": "^8.12.0",
+    "web-push": "^3.6.7",
+    "nodemailer": "^6.9.14"
   }
 }
