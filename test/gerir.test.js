@@ -1,3 +1,4 @@
+process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
 // Teste de ponta a ponta da Etapa D (Gerir): Postgres real, Groq, WAHA e Web Push simulados.
 //
 //   TEST_DATABASE_URL=postgres://utilizador:senha@localhost:5432/postgres node --test test/gerir.test.js

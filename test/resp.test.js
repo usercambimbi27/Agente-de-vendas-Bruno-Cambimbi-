@@ -1,3 +1,4 @@
+process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
 // Teste de ponta a ponta da ETAPA A (resp_): Postgres real, Groq e WAHA simuladas.
 //
 //   TEST_DATABASE_URL=postgres://utilizador:senha@localhost:5432/postgres node --test test/resp.test.js

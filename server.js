@@ -239,6 +239,7 @@ async function initDb() {
   await require('./modules/fch').migrate(db); // Etapa C (fch_)
   await gerir.migrate(); // Etapa D
   await esc.migrate(db); // Etapa E: tabelas esc_* (idempotente)
+  await require('./modules/etapas').ligarTodas({ db, getSettings, setSetting, tz: C.tz }); // liga as etapas uma unica vez
   await resp.migrate(db); // etapa A (resp_)
 }
 
@@ -1688,6 +1689,12 @@ async function runTool(name, a, ctx) {
 }
 
 async function toolImpl(name, a, ctx) {
+  if (name === 'pedir_ferramentas') { // o agente pede as ferramentas de uma etapa quando o assunto as exige
+    const g = String(a.grupo || '');
+    if (!['fch_', 'ger_', 'esc_', 'resp_'].includes(g)) return { error: 'grupo invalido' };
+    (ctx.extraGroups = ctx.extraGroups || new Set()).add(g);
+    return { ok: true, nota: 'ferramentas desse grupo ja disponiveis; chama a que precisas' };
+  }
   if (name.startsWith('fch_')) return fch.toolImpl(name, a, ctx); // Etapa C
   if (name.startsWith('resp_')) return resp.toolImpl(name, a, ctx); // etapa A
   switch (name) {
@@ -1855,11 +1862,12 @@ const TOOL_GROUPS = {
   resp_: /material|follow|seguimento|[aá]udio|qualifica|folheto|brochura|pdf|resp_/i,
   esc_: /pontua|melhor(es)? (hora|lead)|a\/?b|teste|variante|e-?mail|p[oó]s-?venda|ganho|avalia|treino|cliente ideal|escalar|indica[cç]|feedback|hora/i,
 };
-function toolsFor(s, texto) {
+function toolsFor(s, texto, extra) {
   return TOOLS.filter((t) => {
     const n = t.function.name;
     const g = Object.keys(TOOL_GROUPS).find((p) => n.startsWith(p));
     if (!g) return true;
+    if (extra && extra.has(g) && (g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : g === 'resp_' ? s.resp_ativo : s.esc_ativo)) return true; // pedido pelo agente
     const ativo = g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : g === 'resp_' ? s.resp_ativo : s.esc_ativo;
     return (ativo || /ativ|ligar|liga |desliga/i.test(texto)) && TOOL_GROUPS[g].test(texto);
   });
@@ -1886,6 +1894,14 @@ CONTROLO DO ENVIO (regras)
 - Se uma ferramenta recusar (lead cancelado, lead que pediu para sair, número inválido, valor fora dos limites), diz ao Bruno de forma clara que não foi feito e porquê. Nunca contornes uma recusa.
 - Depois de cada alteração, confirma numa frase o que ficou feito. Se te perguntarem o que fizeste, usa get_audit.
 
+ETAPAS (todas ligadas; completam-se entre si)
+- Seguranca do numero (seg_): trava os envios (aquecimento, limites por hora, dias, lista de bloqueio, variacao de texto). Vale para prospeccao, follow-ups e respostas proativas: nunca tentes contornar uma recusa.
+- Mais respostas (resp_): follow-up de leads calados, notas de voz, materiais e qualificacao do lead (decisor, urgencia, orcamento, dores).
+- Fechar (fch_): rascunhos para aprovar, propostas em PDF, consultas/agenda e objecoes. Um lead com proposta, consulta ou rascunho pendente nao recebe follow-up automatico.
+- Gerir (ger_): relatorios, CRM (notas, etiquetas, tarefas), avisos ao dono, copias e uso de tokens. Todos os alertas passam por aqui.
+- Escalar (esc_): pontuacao e melhor hora para a fila, e-mail, testes A/B e pos-venda.
+Quando o pedido tocar num destes assuntos e nao tiveres a ferramenta, chama pedir_ferramentas com o grupo certo e depois usa-a. Se um pedido envolve mais do que uma etapa, usa-as em conjunto (ex.: qualificar o lead, criar a tarefa no CRM e preparar a proposta).
+
 AÇÕES GRANDES (limite de tokens)
 - Para pedidos que envolvam mais de 5 leads (por exemplo "envia a prospeção aos leads do Moxico"), usa bulk_outreach: corre em segundo plano, aos poucos, e o envio segue o ritmo seguro do WhatsApp. Nunca percorras os leads um a um com send_now ou rewrite_message. Diz ao Bruno a previsão e que ele pode perguntar o estado (job_status) ou cancelar (cancel_job).
 
@@ -1911,7 +1927,7 @@ Português de Angola. Texto simples, sem markdown (sem asteriscos nem #), frases
   const msgs = [{ role: 'system', content: sys }, ...hist, { role: 'user', content: userMessage }];
 
   for (let i = 0; i < 5; i++) {
-    const m = await groq(msgs, { tools: toolsFor(s, [userMessage, ...hist.slice(-4).map((h) => h.content)].join(' ')), temperature: 0.3, max_tokens: 1200 });
+    const m = await groq(msgs, { tools: toolsFor(s, [userMessage, ...hist.slice(-4).map((h) => h.content)].join(' '), ctx.extraGroups), temperature: 0.3, max_tokens: 1200 });
     if (!m.tool_calls || !m.tool_calls.length) return { reply: m.content || '', uiActions: ctx.uiActions };
     msgs.push(m);
     for (const tc of m.tool_calls) {
@@ -1935,6 +1951,14 @@ const seg = require('./modules/seg').create({
   notify: async (text) => { if (C.notifyNumber) await sendWhatsApp(normalizePhone(C.notifyNumber), text); },
 });
 TOOLS.push(...seg.TOOLS);
+TOOLS.push({
+  type: 'function',
+  function: {
+    name: 'pedir_ferramentas',
+    description: 'Pede as ferramentas de uma etapa quando o assunto as exige e ainda nao as tens: fch_ (fechar: propostas, consultas, objecoes, rascunhos), ger_ (gerir: relatorios, tarefas, notas, etiquetas, copias, uso), esc_ (escalar: pontuacao, hora, e-mail, A/B, pos-venda), resp_ (mais respostas: follow-ups, materiais, qualificacao, audio). Depois chama a ferramenta que precisas.',
+    parameters: { type: 'object', properties: { grupo: { type: 'string', enum: ['fch_', 'ger_', 'esc_', 'resp_'] } }, required: ['grupo'] },
+  },
+});
 for (const n of ['seg_bloquear', 'seg_desbloquear', 'seg_configurar']) AUDITED_TOOLS.add(n);
 TOOLS.push(...gerir.ferramentas); // Etapa D
 TOOLS.push(...esc.TOOLS); // Etapa E

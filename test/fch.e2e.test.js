@@ -1,3 +1,4 @@
+process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
 // Teste de ponta a ponta da Etapa C: Postgres real, Groq, WAHA e Google Calendar simulados.
 //   TEST_DATABASE_URL=postgres://utilizador:senha@localhost:5432/postgres npm run test:fch
 // Cria uma base temporaria (fch_test_xxxx) e apaga-a no fim. Nao precisa do server.js: monta as dependencias

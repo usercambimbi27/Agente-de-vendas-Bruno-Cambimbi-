@@ -1,3 +1,4 @@
+process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
 // Teste DEPOIS da fusao: confirma que os hooks do INTEGRACAO.md estao ligados ao server.js real.
 // Verifica que a fila ordenada por score e as variantes A/B nao saem da janela nem do limite diario.
 // Fica saltado enquanto o server.js nao tiver a integracao.

@@ -435,6 +435,10 @@ async function candidatos() {
       (SELECT count(*)::int FROM resp_followups f WHERE f.lead_id=l.id AND f.estado='enviado') AS enviados
     FROM leads l
     WHERE l.status IN ('sent','replied') AND ($1 = '' OR l.phone <> $1)
+      -- Etapa C: quem tem proposta, consulta ou rascunho a espera do dono nao recebe follow-up automatico
+      AND NOT EXISTS (SELECT 1 FROM fch_propostas p WHERE p.lead_id=l.id AND p.estado IN ('pendente','aprovada'))
+      AND NOT EXISTS (SELECT 1 FROM fch_consultas c WHERE c.lead_id=l.id AND c.estado IN ('proposta','aguarda_dono','confirmada'))
+      AND NOT EXISTS (SELECT 1 FROM fch_rascunhos r WHERE r.lead_id=l.id AND r.estado='pendente')
     ORDER BY l.id LIMIT 500`, [D.C.testNumber || '']);
   const { rows: al } = await q("SELECT lead_id, max(criado_em) AS t FROM resp_followups WHERE estado='alerta' GROUP BY lead_id");
   const alMap = new Map(al.map((r) => [r.lead_id, new Date(r.t).getTime()]));
@@ -1039,6 +1043,7 @@ async function toolImpl(name, a, ctx) {
 module.exports = {
   init, migrate, registarRotas, tick, TOOLS, toolImpl,
   audioParaTexto, replyTaskExtra, depoisDaResposta, etiquetaAlerta,
+  _candidatos: () => candidatos(),
   // exportado para testes
   _puro: {
     normalizar, validarConfig, cfg, ramoCompativel, urlPublicaSegura, validarMaterial, decidirFollowup,

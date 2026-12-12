@@ -1,3 +1,4 @@
+process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
 // Etapa E (Parte 1) com Postgres REAL; Groq, SMTP e rede simulados. Nao depende do server.js fundido:
 // usa so initDb() para criar as tabelas base (leads, messages, settings, audit_log).
 //

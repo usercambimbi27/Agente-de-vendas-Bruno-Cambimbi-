@@ -596,7 +596,7 @@ function criarGerir(deps) {
       const cfg = await config();
       if (!cfg.ger_ativo) return false;
       if (C.testNumber && lead.phone === C.testNumber) return true; // o número de teste não gera avisos (como antes)
-      const titulo = kind === 'quente' ? 'Lead quente' : 'Pede atendimento humano';
+      const titulo = { quente: 'Lead quente', indicacao: 'Nova indicação', rascunho: 'Resposta à espera de aprovação', consulta: 'Consulta', proposta: 'Proposta à espera de aprovação', followup: 'Follow-up sem resposta', material: 'Material sugerido' }[kind] || 'Pede atendimento humano';
       const corpo = `${lead.name || lead.phone} (${lead.business || 'sem ramo'}). ${reason || ''}`.trim();
       await notificar(kind === 'quente' ? 'lead_quente' : 'pede_humano', titulo, corpo, '/', { urgente: true });
       return true;
