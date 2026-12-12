@@ -296,7 +296,7 @@ async function sendWhatsApp(phone, text, imageUrl) {
 const LLM = {
   tpm: Number(process.env.GROQ_TPM) || 7500, // orcamento de cada modelo por minuto (o limite real do plano gratuito e 8000)
   bgShare: 0.6, // fatia do orcamento que o trabalho em segundo plano pode usar (o resto fica para o dono)
-  maxWaitMs: (Number(process.env.GROQ_MAX_WAIT_S) || 40) * 1000, // espera maxima quando o dono esta a falar com o agente
+  maxWaitMs: (Number(process.env.GROQ_MAX_WAIT_S) || 12) * 1000, // espera maxima quando o dono esta a falar com o agente
 };
 const llmUse = new Map(); // modelo -> [{ t, n }] tokens gastos no ultimo minuto
 const llmPause = new Map(); // modelo -> instante ate ao qual esta em pausa (429)
@@ -2147,10 +2147,26 @@ app.put('/api/settings', wrap(async (req, res) => {
   res.json(await getSettings());
 }));
 
+// Idempotencia: a app manda um request_id e, se a ligacao falhar, repete o MESMO pedido. Se o primeiro ja chegou ao
+// servidor, a repeticao recebe a mesma resposta (ou espera por ela) em vez de executar a acao duas vezes.
+const agentReqs = new Map();
 app.post('/api/agent', wrap(async (req, res) => {
   const { message, history } = req.body || {};
   if (typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'mensagem em falta' });
   if (message.length > 4000) return res.status(413).json({ error: 'mensagem demasiado longa (maximo 4000 caracteres)' });
+  const rid = typeof req.body.request_id === 'string' ? req.body.request_id.slice(0, 64) : '';
+  if (!rid) return res.json(await agentRun(message, history));
+  let e = agentReqs.get(rid);
+  if (!e) {
+    e = agentRun(message, history);
+    agentReqs.set(rid, e);
+    e.catch(() => agentReqs.delete(rid)); // falhou: uma repeticao volta a tentar de raiz
+    setTimeout(() => agentReqs.delete(rid), 5 * 60 * 1000).unref();
+  }
+  return res.json(await e);
+}));
+
+async function agentRun(message, history) {
   let out;
   try {
     out = await agentChat(history, message);
@@ -2159,11 +2175,11 @@ app.post('/api/agent', wrap(async (req, res) => {
     // sem tokens neste momento: o comando fica PENDENTE e corre sozinho assim que houver capacidade
     const { rows } = await db('INSERT INTO agent_tasks(message, history, next_try) VALUES($1,$2,now()+interval \'20 seconds\') RETURNING id', [message, JSON.stringify(Array.isArray(history) ? history.slice(-12) : [])]);
     await audit('agent', 'task_pending', { task_id: rows[0].id }, { message: message.slice(0, 200) });
-    return res.json({ reply: `A IA atingiu o limite de uso neste momento. O teu pedido ficou PENDENTE (n.º ${rows[0].id}) e executo-o automaticamente assim que houver capacidade. Vês o estado no cartão "Pedidos pendentes" e aviso-te quando acabar.`, ui_actions: [], pending: true, task_id: rows[0].id });
+    return { reply: `A IA atingiu o limite de uso neste momento. O teu pedido ficou PENDENTE (n.º ${rows[0].id}) e executo-o automaticamente assim que houver capacidade. Vês o estado no cartão "Pedidos pendentes" e aviso-te quando acabar.`, ui_actions: [], pending: true, task_id: rows[0].id };
   }
   // ui_actions: so da lista branca (navigate, open_lead, refresh, deliver_queue); a app volta a validar tudo
-  res.json({ reply: out.reply, ui_actions: out.uiActions });
-}));
+  return { reply: out.reply, ui_actions: out.uiActions };
+}
 
 // Pedidos do dono que ficaram pendentes por falta de tokens
 app.get('/api/agent/tasks', wrap(async (_req, res) => {
