@@ -3,6 +3,7 @@ process.env.TZ = process.env.TZ || 'Africa/Luanda';
 const express = require('express');
 const cron = require('node-cron');
 const { Pool } = require('pg');
+const resp = require('./modules/resp'); // etapa A (resp_)
 const { AsyncLocalStorage } = require('node:async_hooks');
 const taskCtx = new AsyncLocalStorage(); // comandos pendentes do dono: correm com prioridade de fundo e espera ilimitada
 const esc = require('./modules/esc'); // Etapa E (Escalar)
@@ -238,6 +239,7 @@ async function initDb() {
   await require('./modules/fch').migrate(db); // Etapa C (fch_)
   await gerir.migrate(); // Etapa D
   await esc.migrate(db); // Etapa E: tabelas esc_* (idempotente)
+  await resp.migrate(db); // etapa A (resp_)
 }
 
 // ---------------------------------------------------------------- helpers
@@ -545,7 +547,7 @@ async function raiseAlert(lead, kind, reason) {
   await db('INSERT INTO alerts(lead_id, kind, reason) VALUES($1,$2,$3)', [lead.id, kind, reason]);
   if (await gerir.aoAlerta(lead, kind, reason)) return; // Etapa D ligada: push ou WhatsApp ao dono
   if (C.notifyNumber && lead.phone !== C.testNumber) {
-    const label = { quente: 'Lead quente', indicacao: 'Nova indicação', rascunho: 'Resposta a espera de aprovacao', consulta: 'Consulta', proposta: 'Proposta a espera de aprovacao' }[kind] || 'Pede atendimento humano';
+    const label = resp.etiquetaAlerta(kind) || { quente: 'Lead quente', indicacao: 'Nova indicação', rascunho: 'Resposta a espera de aprovacao', consulta: 'Consulta', proposta: 'Proposta a espera de aprovacao' }[kind] || 'Pede atendimento humano';
     const text = `${label}: ${lead.name || lead.phone} (${lead.business || 'sem ramo'}). ${reason || ''}`.trim();
     sendWhatsApp(normalizePhone(C.notifyNumber), text).catch((e) => console.error('notify', e.message));
   }
@@ -810,7 +812,7 @@ async function respond(leadId) {
   const lastId = hist[hist.length - 1].id;
 
   const { rows: fo } = await db("SELECT body FROM messages WHERE lead_id=$1 AND direction='out' ORDER BY id LIMIT 1", [lead.id]);
-  const msgs = [{ role: 'system', content: agentSystem(lead, s, fo[0] && fo[0].body, false) + REPLY_TASK }];
+  const msgs = [{ role: 'system', content: agentSystem(lead, s, fo[0] && fo[0].body, false) + REPLY_TASK + (await resp.replyTaskExtra(lead, s)) }];
   for (const h of hist) {
     const role = h.direction === 'out' ? 'assistant' : 'user';
     const prev = msgs[msgs.length - 1];
@@ -866,6 +868,8 @@ async function respond(leadId) {
   } catch (e) {
     console.error('referrals', e.message);
   }
+
+  await resp.depoisDaResposta(lead, out); // etapa A: qualificacao e materiais
 
   if (isTest) {
     await sleep(1500);
@@ -968,6 +972,7 @@ async function getLeadDetail(a) {
   const slim = (l) => ({
     id: l.id, nome: l.name, ramo: l.business, telefone: l.phone, estado: l.status, interesse: l.interest,
     fase: l.stage, agente_em_pausa: l.agent_paused, dossier: l.memory, ultima_resposta: l.last_inbound_at,
+    qualificacao: l.qualificacao || undefined,
     indicado_por: l.referral_note || undefined,
   });
   if (rows.length > 1) return { varios_resultados: rows.map(slim) };
@@ -1654,6 +1659,8 @@ TOOLS.push(
 );
 
 const UI_TABS = ['repo', 'prosp', 'chat', 'agente', 'perfil'];
+TOOLS.push(...resp.TOOLS); // etapa A (resp_)
+
 function pushUi(ctx, action) {
   if (!Array.isArray(ctx.uiActions)) ctx.uiActions = [];
   if (ctx.uiActions.length >= 5) return;
@@ -1682,6 +1689,7 @@ async function runTool(name, a, ctx) {
 
 async function toolImpl(name, a, ctx) {
   if (name.startsWith('fch_')) return fch.toolImpl(name, a, ctx); // Etapa C
+  if (name.startsWith('resp_')) return resp.toolImpl(name, a, ctx); // etapa A
   switch (name) {
     case 'list_leads': {
       const where = [];
@@ -1844,6 +1852,7 @@ async function toolImpl(name, a, ctx) {
 const TOOL_GROUPS = {
   fch_: /fech|propost|consult|agenda|marc(ar|a)|reuni|rascunho|aprov|pendente|objec|cat[aá]logo|pre[cç]o|briefing|lembrete/i,
   ger_: /relat[oó]rio|tarefa|etiqueta|nota|crm|notifica|c[oó]pia|backup|uso|tokens|gerir|exportar/i,
+  resp_: /material|follow|seguimento|[aá]udio|qualifica|folheto|brochura|pdf|resp_/i,
   esc_: /pontua|melhor(es)? (hora|lead)|a\/?b|teste|variante|e-?mail|p[oó]s-?venda|ganho|avalia|treino|cliente ideal|escalar|indica[cç]|feedback|hora/i,
 };
 function toolsFor(s, texto) {
@@ -1851,7 +1860,7 @@ function toolsFor(s, texto) {
     const n = t.function.name;
     const g = Object.keys(TOOL_GROUPS).find((p) => n.startsWith(p));
     if (!g) return true;
-    const ativo = g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : s.esc_ativo;
+    const ativo = g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : g === 'resp_' ? s.resp_ativo : s.esc_ativo;
     return (ativo || /ativ|ligar|liga |desliga/i.test(texto)) && TOOL_GROUPS[g].test(texto);
   });
 }
@@ -1975,8 +1984,8 @@ app.post('/api/webhook/waha', (req, res) => {
       if (alt) raw = String(alt).split('@')[0];
     }
     const phone = normalizePhone(raw) || raw;
-    const text = (p.body || '').trim();
-    if (!text) return;
+    let text = (p.body || '').trim();
+    if (!text) { text = await resp.audioParaTexto(p, phone); if (!text) return; } // etapa A: notas de voz
     if (p.id) {
       const dup = await db('SELECT 1 FROM messages WHERE wid=$1 LIMIT 1', [String(p.id)]);
       if (dup.rows.length) return;
@@ -2031,6 +2040,8 @@ TOOLS.push(...fch.TOOLS);
 app.use('/api/fch', fch.router);
 app.use('/api/ger', gerir.router(express)); // Etapa D
 esc.mount(app, wrap); // Etapa E: rotas /api/esc/* (atras do x-app-token)
+
+resp.registarRotas(app); // etapa A (resp_), atras do x-app-token
 
 app.get('/api/status', wrap(async (_req, res) => {
   const { rows: st } = await db('SELECT status, count(*)::int AS n FROM leads GROUP BY status');
@@ -2196,10 +2207,18 @@ app.post('/api/control/resume', wrap(async (_req, res) => {
 
 seg.registarRotas(app, wrap); // Etapa B: /api/seg/estado, /config, /bloqueios, /verificar, /monitor/executar
 
+// etapa A (resp_): entrega as pecas existentes ao modulo
+resp.init({
+  db, getSettings, setSetting, audit, raiseAlert, sendWhatsApp, waha, groq, agentSystem,
+  blockedReason, inWindow, scheduleFrom, sendManual, confirmGate, C,
+  guardaExtra: (lead, tipo) => seg.guardaLead(lead, tipo || 'followup'), // Etapa B: bloqueio e guardas valem tambem para follow-ups e materiais
+});
+
 // ---------------------------------------------------------------- arranque
 async function start() {
   await initDb();
   cron.schedule('* * * * *', tick);
+  cron.schedule('* * * * *', resp.tick); // etapa A: follow-ups
   cron.schedule('* * * * *', gerir.cadaMinuto); // Etapa D
   cron.schedule('* * * * *', esc.tick); // Etapa E: fila de e-mail, pos-venda
   cron.schedule('* * * * *', () => fch.tick()); // Etapa C: lembretes, confirmacoes e propostas aprovadas
