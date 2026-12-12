@@ -33,6 +33,8 @@ const LIGADAS = Object.freeze({
   resp_audio_ativo: true,
   resp_materiais_ativo: true,
   resp_qualificacao_ativo: true,
+  // Gestão de leads
+  lead_ativo: true,
 });
 
 /** 'AAAA-MM-DD' (hora de Luanda) do primeiro envio ja feito, para o aquecimento nao recomecar num numero que ja esta em uso. */

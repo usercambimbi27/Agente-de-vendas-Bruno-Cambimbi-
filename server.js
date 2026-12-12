@@ -7,6 +7,7 @@ const resp = require('./modules/resp'); // etapa A (resp_)
 const { AsyncLocalStorage } = require('node:async_hooks');
 const taskCtx = new AsyncLocalStorage(); // comandos pendentes do dono: correm com prioridade de fundo e espera ilimitada
 const esc = require('./modules/esc'); // Etapa E (Escalar)
+const lead = require('./modules/lead'); // Gestão de leads (lead_)
 
 // ---------------------------------------------------------------- config
 // O agente so usa os modelos GPT-OSS da Groq (120b por defeito; 20b e a alternativa mais rapida)
@@ -241,6 +242,7 @@ async function initDb() {
   await esc.migrate(db); // Etapa E: tabelas esc_* (idempotente)
   await require('./modules/etapas').ligarTodas({ db, getSettings, setSetting, tz: C.tz }); // liga as etapas uma unica vez
   await resp.migrate(db); // etapa A (resp_)
+  await lead.migrate(db); // Gestão de leads (lead_): sem tabelas novas; liga a etapa na primeira vez
 }
 
 // ---------------------------------------------------------------- helpers
@@ -1661,6 +1663,7 @@ TOOLS.push(
 
 const UI_TABS = ['repo', 'prosp', 'chat', 'agente', 'perfil'];
 TOOLS.push(...resp.TOOLS); // etapa A (resp_)
+TOOLS.push(...lead.TOOLS); // Gestão de leads (lead_)
 
 function pushUi(ctx, action) {
   if (!Array.isArray(ctx.uiActions)) ctx.uiActions = [];
@@ -1691,7 +1694,7 @@ async function runTool(name, a, ctx) {
 async function toolImpl(name, a, ctx) {
   if (name === 'pedir_ferramentas') { // o agente pede as ferramentas de uma etapa quando o assunto as exige
     const g = String(a.grupo || '');
-    if (!['fch_', 'ger_', 'esc_', 'resp_'].includes(g)) return { error: 'grupo invalido' };
+    if (!['fch_', 'ger_', 'esc_', 'resp_', 'lead_'].includes(g)) return { error: 'grupo invalido' };
     (ctx.extraGroups = ctx.extraGroups || new Set()).add(g);
     return { ok: true, nota: 'ferramentas desse grupo ja disponiveis; chama a que precisas' };
   }
@@ -1849,6 +1852,8 @@ async function toolImpl(name, a, ctx) {
       if (ger !== undefined) return ger;
       const _r = await esc.toolImpl(name, a, ctx); // Etapa E: undefined = nao e da etapa E
       if (_r !== undefined) return _r;
+      const _l = await lead.toolImpl(name, a, ctx); // Gestão de leads: undefined = não é desta etapa
+      if (_l !== undefined) return _l;
       return { error: 'ferramenta desconhecida' };
     }
   }
@@ -1861,15 +1866,16 @@ const TOOL_GROUPS = {
   ger_: /relat[oó]rio|tarefa|etiqueta|nota|crm|notifica|c[oó]pia|backup|uso|tokens|gerir|exportar/i,
   resp_: /material|follow|seguimento|[aá]udio|qualifica|folheto|brochura|pdf|resp_/i,
   esc_: /pontua|melhor(es)? (hora|lead)|a\/?b|teste|variante|e-?mail|p[oó]s-?venda|ganho|avalia|treino|cliente ideal|escalar|indica[cç]|feedback|hora/i,
+  lead_: /pesquis|encontra|procura|duplicad|junta|import|lista de leads|estado do lead|quente|frio|ganho|perdido|edita/i,
 };
 function toolsFor(s, texto, extra) {
+  const ligada = (g) => (g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : g === 'resp_' ? s.resp_ativo : g === 'lead_' ? s.lead_ativo : s.esc_ativo);
   return TOOLS.filter((t) => {
     const n = t.function.name;
     const g = Object.keys(TOOL_GROUPS).find((p) => n.startsWith(p));
     if (!g) return true;
-    if (extra && extra.has(g) && (g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : g === 'resp_' ? s.resp_ativo : s.esc_ativo)) return true; // pedido pelo agente
-    const ativo = g === 'fch_' ? s.fch_ativo : g === 'ger_' ? s.ger_ativo : g === 'resp_' ? s.resp_ativo : s.esc_ativo;
-    return (ativo || /ativ|ligar|liga |desliga/i.test(texto)) && TOOL_GROUPS[g].test(texto);
+    if (extra && extra.has(g) && ligada(g)) return true; // pedido pelo agente
+    return (ligada(g) || /ativ|ligar|liga |desliga/i.test(texto)) && TOOL_GROUPS[g].test(texto);
   });
 }
 
@@ -1900,6 +1906,7 @@ ETAPAS (todas ligadas; completam-se entre si)
 - Fechar (fch_): rascunhos para aprovar, propostas em PDF, consultas/agenda e objecoes. Um lead com proposta, consulta ou rascunho pendente nao recebe follow-up automatico.
 - Gerir (ger_): relatorios, CRM (notas, etiquetas, tarefas), avisos ao dono, copias e uso de tokens. Todos os alertas passam por aqui.
 - Escalar (esc_): pontuacao e melhor hora para a fila, e-mail, testes A/B e pos-venda.
+- Gestao de leads (lead_): pesquisar leads, mudar o estado (quente, morno, frio, ganho, perdido, pausado), editar, importar texto colado e juntar duplicados. Importar nao envia nada; as operacoes em massa pedem confirmacao.
 Quando o pedido tocar num destes assuntos e nao tiveres a ferramenta, chama pedir_ferramentas com o grupo certo e depois usa-a. Se um pedido envolve mais do que uma etapa, usa-as em conjunto (ex.: qualificar o lead, criar a tarefa no CRM e preparar a proposta).
 
 AÇÕES GRANDES (limite de tokens)
@@ -1955,8 +1962,8 @@ TOOLS.push({
   type: 'function',
   function: {
     name: 'pedir_ferramentas',
-    description: 'Pede as ferramentas de uma etapa quando o assunto as exige e ainda nao as tens: fch_ (fechar: propostas, consultas, objecoes, rascunhos), ger_ (gerir: relatorios, tarefas, notas, etiquetas, copias, uso), esc_ (escalar: pontuacao, hora, e-mail, A/B, pos-venda), resp_ (mais respostas: follow-ups, materiais, qualificacao, audio). Depois chama a ferramenta que precisas.',
-    parameters: { type: 'object', properties: { grupo: { type: 'string', enum: ['fch_', 'ger_', 'esc_', 'resp_'] } }, required: ['grupo'] },
+    description: 'Pede as ferramentas de uma etapa quando o assunto as exige e ainda nao as tens: fch_ (fechar: propostas, consultas, objecoes, rascunhos), ger_ (gerir: relatorios, tarefas, notas, etiquetas, copias, uso), esc_ (escalar: pontuacao, hora, e-mail, A/B, pos-venda), resp_ (mais respostas: follow-ups, materiais, qualificacao, audio), lead_ (gestao de leads: pesquisar, estado, editar, importar, juntar duplicados). Depois chama a ferramenta que precisas.',
+    parameters: { type: 'object', properties: { grupo: { type: 'string', enum: ['fch_', 'ger_', 'esc_', 'resp_', 'lead_'] } }, required: ['grupo'] },
   },
 });
 for (const n of ['seg_bloquear', 'seg_desbloquear', 'seg_configurar']) AUDITED_TOOLS.add(n);
@@ -2054,6 +2061,9 @@ app.use('/api', (req, res, next) => {
   if (!C.appToken || req.get('x-app-token') !== C.appToken) return res.sendStatus(401);
   next();
 });
+
+// ---- Gestão de leads (lead_)
+lead.init({ db, pool, C, getSettings, setSetting, audit, confirmGate, normalizePhone, blockedReason, raiseAlert, groq });
 
 // ---- Etapa C (Fechar)
 const fch = require('./modules/fch').init({
