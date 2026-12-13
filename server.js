@@ -380,8 +380,33 @@ function fitToBudget(body, prio) {
     if (old < 0) break;
     b.messages.splice(old, 1);
   }
+  // Ainda grande: encolhe o que o modelo nao precisa de ver, por ordem, ate caber (o dono nunca ve um aviso por isto).
+  if (estTokens(b) > cap && b.tools) {
+    // 1) ferramentas das etapas (o agente volta a pedi-las com pedir_ferramentas se precisar)
+    for (const g of ['esc_', 'resp_', 'fch_', 'ger_', 'lead_']) {
+      if (estTokens(b) <= cap) break;
+      b.tools = b.tools.filter((t) => !t.function.name.startsWith(g));
+    }
+  }
+  if (estTokens(b) > cap && b.tools) {
+    // 2) descricoes curtas nas ferramentas que sobram
+    b.tools = b.tools.map((t) => {
+      const p = t.function.parameters;
+      const props = p && p.properties ? Object.fromEntries(Object.entries(p.properties).map(([k, v]) => [k, { ...v, description: undefined }])) : undefined;
+      return { ...t, function: { ...t.function, description: String(t.function.description || '').slice(0, 110), parameters: props ? { ...p, properties: props } : p } };
+    });
+  }
+  if (estTokens(b) > cap && b.messages[0] && b.messages[0].role === 'system') {
+    // 3) o prompt do agente sem a explicacao das etapas
+    const c = String(b.messages[0].content);
+    const i = c.indexOf('ETAPAS (todas ligadas');
+    const j = c.indexOf('AÇÕES GRANDES (limite');
+    if (i >= 0 && j > i) b.messages[0].content = c.slice(0, i) + c.slice(j);
+  }
   if (estTokens(b) > cap) {
-    throw new Error('O pedido e demasiado grande para o limite de tokens. Divide a acao em partes ou usa uma acao em segundo plano.');
+    const e = new Error('O pedido e demasiado grande para o limite de tokens.');
+    e.tooBig = true; // quem chama trata: o pedido do dono passa a pendente, sem aviso
+    throw e;
   }
   return b;
 }
@@ -1368,7 +1393,13 @@ async function agentTaskStep() {
     const t = rows[0];
     await db("UPDATE agent_tasks SET status='running', attempts=attempts+1 WHERE id=$1", [t.id]);
     try {
-      const out = await taskCtx.run({ task: t.id }, () => agentChat(t.history, t.message));
+      let out;
+      try {
+        out = await taskCtx.run({ task: t.id }, () => agentChat(t.history, t.message));
+      } catch (e0) {
+        if (!e0.tooBig) throw e0;
+        out = await taskCtx.run({ task: t.id }, () => agentChat([], t.message)); // ultimo recurso: sem historico
+      }
       await db("UPDATE agent_tasks SET status='done', reply=$2, finished_at=now() WHERE id=$1 AND status='running'", [t.id, out.reply]);
       await audit('agent', 'task_done', { task_id: t.id }, {});
       if (C.notifyNumber) sendWhatsApp(normalizePhone(C.notifyNumber), `Pedido pendente n.º ${t.id} concluído. Abre a app (Agente) para ver o resultado.`).catch((e) => console.error('notify', e.message));
@@ -1910,6 +1941,7 @@ ETAPAS (todas ligadas; completam-se entre si)
 Quando o pedido tocar num destes assuntos e nao tiveres a ferramenta, chama pedir_ferramentas com o grupo certo e depois usa-a. Se um pedido envolve mais do que uma etapa, usa-as em conjunto (ex.: qualificar o lead, criar a tarefa no CRM e preparar a proposta).
 
 AÇÕES GRANDES (limite de tokens)
+- Nunca digas ao Bruno para dividir um pedido, esperar ou repetir por causa de limites: executa o pedido (acao grande em segundo plano) ou deixa-o pendente; o servidor trata do resto sozinho e ele nao quer avisos, quer a acao feita.
 - Para pedidos que envolvam mais de 5 leads (por exemplo "envia a prospeção aos leads do Moxico"), usa bulk_outreach: corre em segundo plano, aos poucos, e o envio segue o ritmo seguro do WhatsApp. Nunca percorras os leads um a um com send_now ou rewrite_message. Diz ao Bruno a previsão e que ele pode perguntar o estado (job_status) ou cancelar (cancel_job).
 
 ECRÃ DA APP
@@ -2205,7 +2237,7 @@ async function agentRun(message, history) {
   try {
     out = await agentChat(history, message);
   } catch (e) {
-    if (!e.busy) throw e;
+    if (!e.busy && !e.tooBig) throw e; // sem tokens ou pedido grande: fica pendente e corre sozinho
     // sem tokens neste momento: o comando fica PENDENTE e corre sozinho assim que houver capacidade
     const { rows } = await db('INSERT INTO agent_tasks(message, history, next_try) VALUES($1,$2,now()+interval \'20 seconds\') RETURNING id', [message, JSON.stringify(Array.isArray(history) ? history.slice(-12) : [])]);
     await audit('agent', 'task_pending', { task_id: rows[0].id }, { message: message.slice(0, 200) });
