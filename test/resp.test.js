@@ -161,7 +161,7 @@ test('etapa A (resp_): follow-up, audio, materiais e qualificacao', { skip: !ADM
   };
   const followups = (leadId) => q('SELECT * FROM resp_followups WHERE lead_id=$1 ORDER BY id', [leadId]);
   const envios = (phone) => waha.filter((w) => w.path === '/api/sendText' && w.chatId === phone + '@c.us');
-  const recuarEnvios = () => q("UPDATE resp_followups SET enviado_em = enviado_em - interval '2 hours' WHERE estado='enviado'");
+  const recuarEnvios = () => q("UPDATE resp_followups SET enviado_em = enviado_em - interval '70 minutes' WHERE estado='enviado'");
   const limparCampanha = () => q("UPDATE messages SET created_at = created_at - interval '3 hours' WHERE source='campaign'");
   const ligarTudo = async () => {
     for (const k of ['resp_ativo', 'resp_followup_ativo']) await setS(k, true);
@@ -262,8 +262,10 @@ test('etapa A (resp_): follow-up, audio, materiais e qualificacao', { skip: !ADM
 
   await t.test('follow-up: respeita fila em pausa, janela, limite diario, pausa do agente, opted_out e cancelled', async () => {
     await recuarEnvios();
+    await q("UPDATE resp_followups SET estado='cancelado' WHERE estado='agendado'"); // follow-ups agendados por testes anteriores nao podem sair antes e travar o intervalo
     await limparCampanha();
     const l = await mkLead();
+    await q("UPDATE leads SET status='cancelled' WHERE id <> $1", [l.id]); // leads de testes anteriores nao podem passar a frente e gastar o intervalo
 
     await setS('queue_paused', true);
     await resp.tick();

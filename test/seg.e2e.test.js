@@ -1,4 +1,5 @@
 process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
+process.env.GROQ_TPM = '10000000'; // nos testes o limitador de tokens do Groq so entra nos testes proprios
 // Teste de ponta a ponta da Etapa B: Postgres real, Groq e WAHA simuladas.
 //
 //   TEST_DATABASE_URL=postgres://utilizador:senha@localhost:5432/postgres npm run test:seg
@@ -304,7 +305,7 @@ test('Etapa B: seguranca do numero', { skip: !ADMIN_URL && 'defina TEST_DATABASE
     const antes = waha.length;
     r = await call('POST', `/api/leads/${livre.id}/send`);
     assert.equal(r.json.ok, false);
-    assert.match(r.json.error, /bloqueio/);
+    assert.match(r.json.error, /bloqueio|cancelado/); // o bloqueio ja cancelou o lead: recusa na mesma, por qualquer das guardas
     await srv.tick(); // o agendador tambem nao envia e o lead cancelado nao trava a fila
     assert.equal(waha.length, antes);
     assert.equal((await lead(livre.id)).status, 'cancelled');

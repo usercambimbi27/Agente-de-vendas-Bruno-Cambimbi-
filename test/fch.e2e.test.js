@@ -1,4 +1,5 @@
 process.env.SEM_LIGAR_ETAPAS = '1'; // cada teste de etapa parte de tudo desligado (a ligacao das etapas tem o seu teste: etapas.test.js)
+process.env.GROQ_TPM = '10000000'; // nos testes o limitador de tokens do Groq so entra nos testes proprios
 // Teste de ponta a ponta da Etapa C: Postgres real, Groq, WAHA e Google Calendar simulados.
 //   TEST_DATABASE_URL=postgres://utilizador:senha@localhost:5432/postgres npm run test:fch
 // Cria uma base temporaria (fch_test_xxxx) e apaga-a no fim. Nao precisa do server.js: monta as dependencias
@@ -38,7 +39,7 @@ test('Etapa C (Fechar): supervisao, agenda, propostas, objecoes e briefing', { s
 
   const gstate = { busy: [], eventos: new Map(), falha: false, freebusyCalls: 0 };
   const googleSrv = await listen(async (req, res) => {
-    const body = JSON.parse((await readBody(req)) || '{}');
+    let body = {}; try { body = JSON.parse((await readBody(req)) || '{}'); } catch { /* o pedido de token vem em formato de formulario */ }
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/token') return res.end(JSON.stringify({ access_token: 'tok', expires_in: 3600 }));
     if (req.url === '/freeBusy') {
@@ -267,11 +268,11 @@ test('Etapa C (Fechar): supervisao, agenda, propostas, objecoes e briefing', { s
     assert.equal(new Date(lemb.liberar_em).getTime(), new Date(k.inicio).getTime() - 60 * 60000, 'lembrete 1 hora antes');
     // a confirmacao ja saiu (confirmarPendente drena); o lembrete ainda nao
     assert.equal(textos().filter((w) => /confirmada a nossa consulta/.test(w.body.text)).length, 1);
-    assert.equal(textos().filter((w) => /lembrete/i.test(w.body.text)).length, 0);
+    if (new Date(lemb.liberar_em) > new Date()) assert.equal(textos().filter((w) => /lembrete/i.test(w.body.text) && !/confirmada a nossa consulta/.test(w.body.text)).length, 0); // (se a hora do lembrete ja passou, sai logo: depende da hora a que o teste corre)
     // chega a hora: duas drenagens seguidas enviam uma so vez
     await db("UPDATE fch_saida SET liberar_em = now() - interval '1 minute' WHERE id=$1", [lemb.id]);
     await Promise.all([m.tick(), m.tick()]); await m.tick();
-    assert.equal(textos().filter((w) => /lembrete/i.test(w.body.text)).length, 1, 'lembrete sem duplicar');
+    assert.equal(textos().filter((w) => /lembrete/i.test(w.body.text) && !/confirmada a nossa consulta/.test(w.body.text)).length, 1, 'lembrete sem duplicar');
     assert.equal((await db('SELECT estado FROM fch_saida WHERE id=$1', [lemb.id])).rows[0].estado, 'enviado');
   });
 
