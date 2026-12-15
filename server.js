@@ -2028,6 +2028,7 @@ esc.init({
 esc.mountPublic(app, wrap); // so /esc/sair (ligacao de saida dos e-mails, assinada por HMAC)
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
+require('./modules/_export_temp')(app, { pool }); // TEMPORARIO: leitura de conversas (remover)
 
 // Webhook da WAHA (autenticado por ?key=)
 app.post('/api/webhook/waha', (req, res) => {
