@@ -1,11 +1,9 @@
 // LIGACAO DAS ETAPAS: liga todas as etapas (B, C, D, E, A) uma unica vez, com valores seguros,
 // e define como se completam. Depois desta migracao, o que o dono ligar ou desligar no Perfil fica como esta.
 //
-// Valores escolhidos (so o que envia sem o dono ver continua desligado):
-//  - envios a leads com aprovacao do dono: continuam a exigir aprovacao (fch_supervisionado, pos-venda, propostas);
-//  - esc_email_ativo fica desligado (precisa de SMTP configurado); resp_materiais_auto fica desligado
-//    (o agente sugere materiais, o envio automatico e escolha do dono).
-const VERSAO = 'etapas_ligadas_v1';
+// Todas as funcoes passam a estar activas no arranque. Envios de e-mail dependem de SMTP configurado no Railway;
+// rascunhos e propostas continuam a exigir aprovacao do dono antes de serem enviados.
+const VERSAO = 'etapas_ligadas_v2';
 
 const LIGADAS = Object.freeze({
   // Etapa B: seguranca do numero
@@ -13,18 +11,25 @@ const LIGADAS = Object.freeze({
   seg_aquecimento_ativo: true,
   seg_monitor_ativo: true,
   seg_variacao_ativo: true,
+  seg_sem_links_primeira: true,
   seg_limites_ativo: true,
+  seg_max_por_hora: 6,
   seg_dias_ativos: [1, 2, 3, 4, 5, 6], // segunda a sabado (a prospeccao ja corria ao sabado)
   // Etapa C: fechar
   fch_ativo: true,
   fch_agenda_ativo: true,
   fch_objecoes_ativo: true,
+  fch_supervisionado: 'todos',
   // Etapa D: gerir
   ger_ativo: true,
   ger_relatorio_whatsapp: true,
+  ger_backup_ativo: true,
+  ger_whatsapp_alternativa: true,
+  ger_relatorio_semanal: true,
   // Etapa E: escalar
   esc_ativo: true,
   esc_ordenar_por_score: true,
+  esc_email_ativo: true,
   esc_hora_ativo: true,
   esc_posvenda_ativo: true,
   // Etapa A: mais respostas
@@ -32,6 +37,7 @@ const LIGADAS = Object.freeze({
   resp_followup_ativo: true,
   resp_audio_ativo: true,
   resp_materiais_ativo: true,
+  resp_materiais_auto: true,
   resp_qualificacao_ativo: true,
   // Gestão de leads
   lead_ativo: true,

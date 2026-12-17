@@ -10,10 +10,16 @@ test('ligarTodas e idempotente e nao desliga/religa o que o dono escolheu depois
   const deps = { db: async () => ({ rows: [{ d: '2026-11-02' }] }), getSettings: async () => ({ ...store }), setSetting: async (k, v) => { store[k] = v; }, tz: 'Africa/Luanda' };
   const r1 = await etapas.ligarTodas(deps);
   assert.equal(r1.feito, true);
-  for (const k of ['seg_ativo', 'fch_ativo', 'ger_ativo', 'esc_ativo', 'resp_ativo', 'resp_followup_ativo']) assert.equal(store[k], true, k);
+  for (const k of [
+    'seg_ativo', 'seg_aquecimento_ativo', 'seg_monitor_ativo', 'seg_variacao_ativo',
+    'seg_sem_links_primeira', 'seg_limites_ativo', 'fch_ativo', 'fch_agenda_ativo',
+    'fch_objecoes_ativo', 'ger_ativo', 'ger_relatorio_whatsapp', 'ger_backup_ativo',
+    'esc_ativo', 'esc_ordenar_por_score', 'esc_email_ativo', 'esc_hora_ativo',
+    'esc_posvenda_ativo', 'resp_ativo', 'resp_followup_ativo', 'resp_audio_ativo',
+    'resp_materiais_ativo', 'resp_materiais_auto', 'resp_qualificacao_ativo', 'lead_ativo',
+  ]) assert.equal(store[k], true, k);
+  assert.equal(store.fch_supervisionado, 'todos');
   assert.equal(store.seg_aquecimento_inicio, '2026-11-02'); // numero ja em uso: o aquecimento nao recomeca do zero
-  assert.equal(store.esc_email_ativo, undefined); // precisa de SMTP: continua desligado
-  assert.notEqual(store.resp_materiais_auto, true); // envio automatico de materiais: escolha do dono
   store.fch_ativo = false; // o dono desliga uma etapa
   const r2 = await etapas.ligarTodas(deps);
   assert.equal(r2.feito, false);
@@ -37,7 +43,7 @@ test('agente: pedir_ferramentas junta as ferramentas da etapa no pedido seguinte
   };
   const srv = require('../server.js');
   await srv.initDb();
-  const s = await srv.pool.query("SELECT key, value FROM settings WHERE key IN ('etapas_ligadas_v1','seg_ativo','resp_followup_ativo')");
+  const s = await srv.pool.query("SELECT key, value FROM settings WHERE key IN ('etapas_ligadas_v2','seg_ativo','resp_followup_ativo')");
   assert.equal(s.rows.length, 3, 'initDb liga as etapas');
   // Fechar + Mais respostas: quem tem proposta/consulta/rascunho pendente nao recebe follow-up automatico
   const L = async (phone) => (await srv.pool.query("INSERT INTO leads(phone, name, status) VALUES($1,$1,'sent') RETURNING id", [phone])).rows[0].id;
